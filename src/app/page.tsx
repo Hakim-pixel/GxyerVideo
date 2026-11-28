@@ -376,18 +376,29 @@ export default function Home() {
                   )}
                 </button>
 
-                {videoData.videoUrl && (
-                  <a
-                    href={videoData.videoUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    download
-                    className="bg-white border-2 border-zinc-900 text-black font-black px-3.5 py-1.5 rounded-xl shadow-[0_2px_0px_#18181b] hover:bg-zinc-200 active:translate-y-0.5 active:shadow-none transition text-xs flex items-center gap-1.5"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download</span>
-                  </a>
-                )}
+                {videoData.videoUrl && videoData.type !== "hls" && (() => {
+                  const baseTitle = (videoData.title || "gxyervideo")
+                    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+                    .trim();
+                  const ext = videoData.type === "webm" ? "webm" : "mp4";
+                  const fileName = new RegExp(`\\.${ext}$`, "i").test(baseTitle)
+                    ? baseTitle
+                    : `${baseTitle}.${ext}`;
+                  const downloadHref = videoData.videoUrl.includes("/api/proxy")
+                    ? `${videoData.videoUrl}&download=1&filename=${encodeURIComponent(fileName)}`
+                    : `/api/proxy?url=${encodeURIComponent(videoData.videoUrl)}&download=1&filename=${encodeURIComponent(fileName)}`;
+
+                  return (
+                    <a
+                      href={downloadHref}
+                      download={fileName}
+                      className="bg-white border-2 border-zinc-900 text-black font-black px-3.5 py-1.5 rounded-xl shadow-[0_2px_0px_#18181b] hover:bg-zinc-200 active:translate-y-0.5 active:shadow-none transition text-xs flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </a>
+                  );
+                })()}
               </div>
             </div>
           </div>

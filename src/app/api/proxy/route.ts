@@ -17,6 +17,8 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   let targetUrl = searchParams.get("url");
   const referer = searchParams.get("referer");
+  const isDownload = searchParams.get("download") === "1";
+  const rawFilename = searchParams.get("filename") || "video.mp4";
 
   if (!targetUrl) {
     return new NextResponse("URL parameter is required", { status: 400 });
@@ -127,6 +129,13 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    // Jika mode download dan upstream gagal, jangan kirim error body sebagai file video
+    if (isDownload && !response.ok) {
+      return new NextResponse(`Download gagal dari sumber (HTTP ${response.status}). Coba putar ulang video dulu.`, {
+        status: response.status,
+      });
+    }
+
     // For standard binary/ts/mp4 files, stream the body with Range headers
     const responseHeaders = new Headers();
     responseHeaders.set("Access-Control-Allow-Origin", "*");
@@ -144,6 +153,21 @@ export async function GET(req: NextRequest) {
       const val = response.headers.get(header);
       if (val) responseHeaders.set(header, val);
     });
+
+    if (isDownload) {
+      const safeName = rawFilename
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+        .trim() || "video.mp4";
+      const finalName = /\.(mp4|webm|mkv|mov)$/i.test(safeName) ? safeName : `${safeName}.mp4`;
+      const ct = responseHeaders.get("content-type") || "";
+      if (!ct.startsWith("video/")) {
+        responseHeaders.set("Content-Type", finalName.endsWith(".webm") ? "video/webm" : "video/mp4");
+      }
+      responseHeaders.set(
+        "Content-Disposition",
+        `attachment; filename="${finalName.replace(/"/g, "")}"; filename*=UTF-8''${encodeURIComponent(finalName)}`
+      );
+    }
 
     return new NextResponse(response.body, {
       status: response.status,
