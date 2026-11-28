@@ -273,6 +273,120 @@ export async function extractFilecoster(targetUrl: string): Promise<ExtractedVid
   }
 }
 
+// ─── Videy / Streamtape / Doodstream extractors ────────────────────────────
+
+export async function extractVidey(targetUrl: string): Promise<ExtractedVideo | null> {
+  try {
+    if (!/videy\.co/i.test(targetUrl)) return null;
+    const u = new URL(targetUrl);
+    const id = u.searchParams.get("id") || targetUrl.match(/\/(?:e|v)\/([a-zA-Z0-9]+)/)?.[1];
+
+    const res = await fetchWithRetry(targetUrl, {
+      headers: { "User-Agent": UA, Accept: "text/html,*/*;q=0.9" },
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const match =
+        html.match(/<source[^>]+src=["']([^"']+\.mp4[^"']*)["']/i) ||
+        html.match(/https?:\/\/cdn\.videy\.co\/[^\s"'<>]+\.mp4[^\s"'<>]*/i);
+      if (match) {
+        const raw = match[1] || match[0];
+        return {
+          success: true,
+          title: id ? `Videy - ${id}` : "Videy Video",
+          videoUrl: `/api/proxy?url=${encodeURIComponent(raw)}&referer=${encodeURIComponent("https://videy.co/")}`,
+          type: "mp4",
+          source: "direct-html",
+        };
+      }
+    }
+
+    if (id) {
+      const cdnUrl = `https://cdn.videy.co/${id}.mp4`;
+      return {
+        success: true,
+        title: `Videy - ${id}`,
+        videoUrl: `/api/proxy?url=${encodeURIComponent(cdnUrl)}&referer=${encodeURIComponent("https://videy.co/")}`,
+        type: "mp4",
+        source: "direct-html",
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function extractStreamtape(targetUrl: string): Promise<ExtractedVideo | null> {
+  try {
+    if (!/streamtape\.(com|to|net|xyz)|strtapeadblock/i.test(targetUrl)) return null;
+    const res = await fetchWithRetry(targetUrl, {
+      headers: { "User-Agent": UA, Accept: "text/html,*/*;q=0.9" },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const title = html.match(/<meta\s+name=["']og:title["']\s+content=["']([^"']+)["']/i)?.[1] || "Streamtape Video";
+
+    // Pola robotlink / norobotlink Streamtape
+    const linkMatch = html.match(/getElementById\(['"](?:no)?robotlink['"]\)\.innerHTML\s*=\s*['"]([^'"]+)['"]\s*\+\s*\(['"]([^'"]+)['"]\)\.substring\((\d+)\)/i);
+    if (linkMatch) {
+      const part1 = linkMatch[1];
+      const part2 = linkMatch[2].substring(parseInt(linkMatch[3], 10));
+      const rawPath = part1 + part2;
+      const fullUrl = rawPath.startsWith("//") ? `https:${rawPath}&stream=1` : `${rawPath}&stream=1`;
+      return {
+        success: true,
+        title,
+        videoUrl: `/api/proxy?url=${encodeURIComponent(fullUrl)}&referer=${encodeURIComponent(new URL(targetUrl).origin + "/")}`,
+        type: "mp4",
+        source: "direct-html",
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function extractDoodstream(targetUrl: string): Promise<ExtractedVideo | null> {
+  try {
+    if (!/dood\.(watch|to|so|la|ws|pm|wf|re|yt|li)|ds2play\.com|myvidplay\.com/i.test(targetUrl)) return null;
+    const origin = new URL(targetUrl).origin;
+    const res = await fetchWithRetry(targetUrl, {
+      headers: { "User-Agent": UA, Referer: origin + "/" },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const passMatch = html.match(/\/pass_md5\/([^'"]+)/i);
+    if (!passMatch) return null;
+
+    const passUrl = `${origin}/pass_md5/${passMatch[1]}`;
+    const res2 = await fetchWithRetry(passUrl, {
+      headers: { "User-Agent": UA, Referer: targetUrl },
+    });
+    if (!res2.ok) return null;
+    const baseMedia = (await res2.text()).trim();
+    if (!baseMedia.startsWith("http")) return null;
+
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let rand = "";
+    for (let i = 0; i < 10; i++) rand += chars[Math.floor(Math.random() * chars.length)];
+    const token = passMatch[1].split("/").pop() || "";
+    const finalUrl = `${baseMedia}${rand}?token=${token}&expiry=${Date.now()}`;
+    const title = html.match(/<title>(.*?)<\/title>/i)?.[1]?.replace(/\s*[-|].*$/, "").trim() || "Doodstream Video";
+
+    return {
+      success: true,
+      title,
+      videoUrl: `/api/proxy?url=${encodeURIComponent(finalUrl)}&referer=${encodeURIComponent(origin + "/")}`,
+      type: "mp4",
+      source: "direct-html",
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ─── yt-dlp extractor ──────────────────────────────────────────────────────
 
 export async function extractWithYtDlp(targetUrl: string): Promise<ExtractedVideo | null> {
@@ -406,6 +520,16 @@ export async function extractVideo(url: string): Promise<ExtractedVideo> {
   // 2. Filecoster dedicated extractor
   const filecosterResult = await extractFilecoster(trimmed);
   if (filecosterResult?.videoUrl) return filecosterResult;
+
+  // 2b. Videy, Streamtape, Doodstream dedicated extractors
+  const videyResult = await extractVidey(trimmed);
+  if (videyResult?.videoUrl) return videyResult;
+
+  const streamtapeResult = await extractStreamtape(trimmed);
+  if (streamtapeResult?.videoUrl) return streamtapeResult;
+
+  const doodResult = await extractDoodstream(trimmed);
+  if (doodResult?.videoUrl) return doodResult;
 
   // 3. yt-dlp (lokal saja)
   const ytdlpResult = await extractWithYtDlp(trimmed);

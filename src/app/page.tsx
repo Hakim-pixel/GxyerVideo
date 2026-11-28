@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Play,
   Clipboard,
@@ -11,7 +11,7 @@ import {
   Check,
   AlertCircle,
   Folder,
-  Layers,
+  Star,
 } from "lucide-react";
 import VideoPlayer from "@/components/VideoPlayer";
 import SandboxedPlayer from "@/components/SandboxedPlayer";
@@ -21,6 +21,23 @@ interface HistoryItem {
   id: string;
   url: string;
   title: string;
+  favorite?: boolean;
+}
+
+interface ProgressEntry {
+  time: number;
+  updatedAt: number;
+}
+
+const PROGRESS_KEY = "gxyervideo_progress";
+
+function readProgressMap(): Record<string, ProgressEntry> {
+  try {
+    const raw = localStorage.getItem(PROGRESS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
 }
 
 export default function Home() {
@@ -33,6 +50,9 @@ export default function Home() {
   const [playerMode, setPlayerMode] = useState<"direct" | "sandbox">("direct");
   const [copied, setCopied] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [autoNext, setAutoNext] = useState(true);
+  const [initialTime, setInitialTime] = useState(0);
+  const autoPlayedQueryRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -45,20 +65,75 @@ export default function Home() {
     }
   }, []);
 
-  const saveToHistory = (item: { url: string; title: string }) => {
-    try {
+  const saveToHistory = useCallback((item: { url: string; title: string }) => {
+    setHistory((prev) => {
+      const existing = prev.find((h) => h.url === item.url);
       const newItem: HistoryItem = {
-        id: Date.now().toString(),
+        id: existing?.id || Date.now().toString(),
         url: item.url,
         title: item.title,
+        favorite: existing?.favorite || false,
       };
-      const updated = [newItem, ...history.filter((h) => h.url !== item.url)].slice(0, 5);
-      setHistory(updated);
-      localStorage.setItem("gxyervideo_history", JSON.stringify(updated));
-    } catch {
-      // Ignore
-    }
+      const rest = prev.filter((h) => h.url !== item.url);
+      const favs = [newItem, ...rest].filter((h) => h.favorite);
+      const nonFavs = [newItem, ...rest].filter((h) => !h.favorite).slice(0, 15);
+      const updated = [...favs, ...nonFavs];
+      try {
+        localStorage.setItem("gxyervideo_history", JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+      return updated;
+    });
+  }, []);
+
+  const toggleFavorite = (url: string) => {
+    setHistory((prev) => {
+      const updated = prev
+        .map((h) => (h.url === url ? { ...h, favorite: !h.favorite } : h))
+        .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
+      try {
+        localStorage.setItem("gxyervideo_history", JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+      return updated;
+    });
   };
+
+  const removeHistoryItem = (url: string) => {
+    setHistory((prev) => {
+      const updated = prev.filter((h) => h.url !== url);
+      try {
+        localStorage.setItem("gxyervideo_history", JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+      return updated;
+    });
+  };
+
+  const handleSaveProgress = useCallback(
+    (time: number, duration: number) => {
+      if (!currentPlayingUrl) return;
+      try {
+        const map = readProgressMap();
+        if (time <= 2 || (duration > 0 && time >= duration - 5)) {
+          delete map[currentPlayingUrl];
+        } else {
+          map[currentPlayingUrl] = { time, updatedAt: Date.now() };
+          // Keep at most 30 recent progress entries
+          const entries = Object.entries(map).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 30);
+          localStorage.setItem(PROGRESS_KEY, JSON.stringify(Object.fromEntries(entries)));
+          return;
+        }
+        localStorage.setItem(PROGRESS_KEY, JSON.stringify(map));
+      } catch {
+        // Ignore
+      }
+    },
+    [currentPlayingUrl]
+  );
 
   const handleClearHistory = () => {
     setHistory([]);
@@ -80,7 +155,7 @@ export default function Home() {
     }
   };
 
-  const handleSubmit = async (e?: React.FormEvent, directUrl?: string) => {
+  const handleSubmit = useCallback(async (e?: React.FormEvent, directUrl?: string) => {
     if (e) e.preventDefault();
     const target = directUrl || inputUrl;
     if (!target.trim()) {
@@ -88,6 +163,7 @@ export default function Home() {
       return;
     }
 
+    const cleanTarget = target.trim();
     setLoading(true);
     setError(null);
 
@@ -95,7 +171,7 @@ export default function Home() {
       const res = await fetch("/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: target.trim() }),
+        body: JSON.stringify({ url: cleanTarget }),
       });
 
       const data: ExtractedVideo = await res.json();
@@ -107,7 +183,6 @@ export default function Home() {
       // Check if result is a Folder / Playlist
       if (data.isFolder) {
         setFolderData(data);
-        // If no video is currently playing, auto-play the first video in the folder!
         if (data.folderItems && data.folderItems.length > 0 && !videoData) {
           const first = data.folderItems[0];
           setCurrentPlayingUrl(first.url);
@@ -115,11 +190,13 @@ export default function Home() {
           return;
         }
       } else {
+        const savedProgress = readProgressMap()[cleanTarget]?.time || 0;
+        setInitialTime(savedProgress);
         setVideoData(data);
-        setCurrentPlayingUrl(target.trim());
+        setCurrentPlayingUrl(cleanTarget);
         saveToHistory({
-          url: target.trim(),
-          title: data.title || target.trim(),
+          url: cleanTarget,
+          title: data.title || cleanTarget,
         });
 
         if (data.type === "iframe" && !data.videoUrl) {
@@ -134,7 +211,19 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [inputUrl, saveToHistory, videoData]);
+
+  // Support ?url= query param (untuk Share Sheet / Bookmarklet / Direct Link)
+  useEffect(() => {
+    if (autoPlayedQueryRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const qUrl = params.get("url");
+    if (qUrl && qUrl.trim()) {
+      autoPlayedQueryRef.current = true;
+      setInputUrl(qUrl.trim());
+      handleSubmit(undefined, qUrl.trim());
+    }
+  }, [handleSubmit]);
 
   const handlePlayFromFolder = (item: FolderItem) => {
     setCurrentPlayingUrl(item.url);
@@ -167,6 +256,19 @@ export default function Home() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
+  };
+
+  const folderItems = folderData?.folderItems || [];
+  const currentFolderIndex = folderItems.findIndex((item) => currentPlayingUrl.includes(item.id));
+  const hasPrev = currentFolderIndex > 0;
+  const hasNext = currentFolderIndex >= 0 && currentFolderIndex < folderItems.length - 1;
+
+  const handlePrevInFolder = () => {
+    if (hasPrev) handlePlayFromFolder(folderItems[currentFolderIndex - 1]);
+  };
+
+  const handleNextInFolder = () => {
+    if (hasNext) handlePlayFromFolder(folderItems[currentFolderIndex + 1]);
   };
 
   return (
@@ -220,6 +322,15 @@ export default function Home() {
                   title={videoData.title}
                   poster={videoData.thumbnail}
                   formats={videoData.formats}
+                  initialTime={initialTime}
+                  hasPrev={hasPrev}
+                  hasNext={hasNext}
+                  onPrev={handlePrevInFolder}
+                  onNext={handleNextInFolder}
+                  onEnded={() => {
+                    if (autoNext && hasNext) handleNextInFolder();
+                  }}
+                  onProgress={handleSaveProgress}
                   onRefreshSource={currentPlayingUrl ? handleRefreshSource : undefined}
                   onFallbackToSandbox={
                     /filecoster\.com|filecoaster\.com|vidoy\.(com|net|asia)/i.test(currentPlayingUrl)
@@ -292,15 +403,41 @@ export default function Home() {
                   {folderData.folderTitle || "Folder Playlist"}
                 </span>
               </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 bg-zinc-800 border border-zinc-700 rounded-md text-zinc-300">
-                {folderData.folderItems.length} Video
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAutoNext((v) => !v)}
+                  className={`text-[10px] font-bold px-2.5 py-1 rounded-md border transition ${
+                    autoNext
+                      ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300"
+                      : "bg-zinc-800 border-zinc-700 text-zinc-400"
+                  }`}
+                >
+                  Auto-Next: {autoNext ? "ON" : "OFF"}
+                </button>
+                <span className="text-[10px] font-bold px-2 py-0.5 bg-zinc-800 border border-zinc-700 rounded-md text-zinc-300">
+                  {folderData.folderItems.length} Video
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[380px] overflow-y-auto pr-1">
               {folderData.folderItems.map((item) => {
                 const isPlayingThis = currentPlayingUrl.includes(item.id);
-                return (
+                const folderItems = folderData?.folderItems || [];
+  const currentFolderIndex = folderItems.findIndex((item) => currentPlayingUrl.includes(item.id));
+  const hasPrev = currentFolderIndex > 0;
+  const hasNext = currentFolderIndex >= 0 && currentFolderIndex < folderItems.length - 1;
+
+  const handlePrevInFolder = () => {
+    if (hasPrev) handlePlayFromFolder(folderItems[currentFolderIndex - 1]);
+  };
+
+  const handleNextInFolder = () => {
+    if (hasNext) handlePlayFromFolder(folderItems[currentFolderIndex + 1]);
+  };
+
+  return (
                   <div
                     key={item.id}
                     onClick={() => handlePlayFromFolder(item)}
@@ -419,17 +556,40 @@ export default function Home() {
               Riwayat:
             </span>
             {history.map((item) => (
-              <button
+              <div
                 key={item.id}
-                onClick={() => {
-                  setInputUrl(item.url);
-                  handleSubmit(undefined, item.url);
-                }}
-                className="bg-zinc-900 hover:bg-zinc-800 border-2 border-zinc-700 rounded-full px-3 py-1 text-[11px] font-bold text-zinc-300 shrink-0 shadow-[0_2px_0px_#18181b] active:translate-y-0.5 active:shadow-none transition-all flex items-center gap-1 max-w-[150px] sm:max-w-[180px]"
+                className={`bg-zinc-900 hover:bg-zinc-800 border-2 rounded-full pl-2.5 pr-1.5 py-1 text-[11px] font-bold text-zinc-300 shrink-0 shadow-[0_2px_0px_#18181b] transition-all flex items-center gap-1.5 max-w-[200px] sm:max-w-[230px] ${
+                  item.favorite ? "border-amber-400/60" : "border-zinc-700"
+                }`}
               >
-                <Play className="w-2.5 h-2.5 fill-current shrink-0 text-white" />
-                <span className="truncate">{item.title}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => toggleFavorite(item.url)}
+                  title={item.favorite ? "Hapus dari Favorit" : "Jadikan Favorit"}
+                  className="p-0.5 shrink-0 text-zinc-500 hover:text-amber-400 transition"
+                >
+                  <Star className={`w-3 h-3 ${item.favorite ? "fill-amber-400 text-amber-400" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputUrl(item.url);
+                    handleSubmit(undefined, item.url);
+                  }}
+                  className="flex items-center gap-1 truncate text-left"
+                >
+                  <Play className="w-2.5 h-2.5 fill-current shrink-0 text-white" />
+                  <span className="truncate">{item.title}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeHistoryItem(item.url)}
+                  title="Hapus item"
+                  className="p-0.5 shrink-0 text-zinc-500 hover:text-rose-400 transition"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
             ))}
             <button
               onClick={handleClearHistory}
