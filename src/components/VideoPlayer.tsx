@@ -14,9 +14,10 @@ interface VideoPlayerProps {
   poster?: string;
   formats?: Array<{ format_id?: string; url: string; resolution?: string; quality?: string; ext?: string }>;
   onFallbackToSandbox?: () => void;
+  onRefreshSource?: () => Promise<string | null>;
 }
 
-export default function VideoPlayer({ src, type = "mp4", title, poster, formats = [], onFallbackToSandbox }: VideoPlayerProps) {
+export default function VideoPlayer({ src, type = "mp4", title, poster, formats = [], onFallbackToSandbox, onRefreshSource }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -39,8 +40,19 @@ export default function VideoPlayer({ src, type = "mp4", title, poster, formats 
   const clickTimer = useRef<NodeJS.Timeout | null>(null);
   const skipTimer = useRef<NodeJS.Timeout | null>(null);
   const lastTap = useRef<{ x: number; time: number } | null>(null);
+  const retryCountRef = useRef(0);
+  const refreshedTokenRef = useRef(false);
+  const resumeTimeRef = useRef<number | null>(null);
+  const shouldResumePlayRef = useRef(false);
+  const recoveringRef = useRef(false);
 
-  useEffect(() => { setCurrentSrc(src); setError(null); }, [src]);
+  useEffect(() => {
+    setCurrentSrc(src);
+    setError(null);
+    retryCountRef.current = 0;
+    refreshedTokenRef.current = false;
+    recoveringRef.current = false;
+  }, [src]);
 
   // Fullscreen sync
   useEffect(() => {
@@ -145,15 +157,78 @@ export default function VideoPlayer({ src, type = "mp4", title, poster, formats 
     }
   };
 
-  const handleVideoError = () => {
+  const handleVideoError = async () => {
+    if (recoveringRef.current) return;
+
+    const v = videoRef.current;
+    if (v && v.currentTime > 0) {
+      resumeTimeRef.current = v.currentTime;
+    } else if (currentTime > 0) {
+      resumeTimeRef.current = currentTime;
+    }
+    shouldResumePlayRef.current = true;
+
+    // 1. Jika belum lewat proxy, bungkus lewat proxy dulu
     if (!currentSrc.includes("/api/proxy")) {
-      // Deteksi referer yang tepat berdasarkan URL
       let ref = "";
       if (/overfetch\.video/i.test(currentSrc)) ref = "https://filecoaster.com/";
       setCurrentSrc(`/api/proxy?url=${encodeURIComponent(currentSrc)}&referer=${encodeURIComponent(ref)}`);
-    } else {
-      setError("Video gagal dimuat. Coba Reload.");
+      return;
     }
+
+    // 2. Auto-retry singkat (untuk 503/network glitch sementara saat seek)
+    if (retryCountRef.current < 2) {
+      retryCountRef.current += 1;
+      recoveringRef.current = true;
+      setIsLoading(true);
+      setTimeout(() => {
+        recoveringRef.current = false;
+        const vid = videoRef.current;
+        if (!vid) return;
+        vid.load();
+        if (resumeTimeRef.current !== null && resumeTimeRef.current > 0) {
+          vid.currentTime = resumeTimeRef.current;
+        }
+        vid.play().catch(() => {});
+      }, 600 * retryCountRef.current);
+      return;
+    }
+
+    // 3. Jika masih gagal (misal token expired), re-extract link baru secara otomatis
+    if (onRefreshSource && !refreshedTokenRef.current) {
+      refreshedTokenRef.current = true;
+      recoveringRef.current = true;
+      setIsLoading(true);
+      const freshUrl = await onRefreshSource();
+      recoveringRef.current = false;
+      if (freshUrl) {
+        retryCountRef.current = 0;
+        setCurrentSrc(freshUrl);
+        return;
+      }
+    }
+
+    setIsLoading(false);
+    setError("Video gagal dimuat. Coba Reload.");
+  };
+
+  const handleManualReload = async () => {
+    setError(null);
+    setIsLoading(true);
+    if (currentTime > 0) resumeTimeRef.current = currentTime;
+    shouldResumePlayRef.current = true;
+    retryCountRef.current = 0;
+
+    if (onRefreshSource) {
+      const freshUrl = await onRefreshSource();
+      if (freshUrl) {
+        refreshedTokenRef.current = false;
+        setCurrentSrc(freshUrl);
+        return;
+      }
+    }
+    videoRef.current?.load();
+    videoRef.current?.play().catch(() => {});
   };
 
   const fmt = (s: number) => {
@@ -217,7 +292,19 @@ export default function VideoPlayer({ src, type = "mp4", title, poster, formats 
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onTimeUpdate={() => { if (videoRef.current) { setCurrentTime(videoRef.current.currentTime); setDuration(videoRef.current.duration || 0); } }}
-        onLoadedMetadata={() => { if (videoRef.current) setDuration(videoRef.current.duration || 0); }}
+        onLoadedMetadata={() => {
+          const vid = videoRef.current;
+          if (!vid) return;
+          setDuration(vid.duration || 0);
+          if (resumeTimeRef.current !== null && resumeTimeRef.current > 0) {
+            vid.currentTime = resumeTimeRef.current;
+            resumeTimeRef.current = null;
+          }
+          if (shouldResumePlayRef.current) {
+            shouldResumePlayRef.current = false;
+            vid.play().catch(() => {});
+          }
+        }}
         onWaiting={() => setIsLoading(true)}
         onCanPlay={() => setIsLoading(false)}
         onError={handleVideoError}
@@ -261,7 +348,7 @@ export default function VideoPlayer({ src, type = "mp4", title, poster, formats 
                 Sandboxed Frame
               </button>
             )}
-            <button onClick={() => { setError(null); videoRef.current?.load(); }} className="px-4 py-2.5 bg-white text-black rounded-xl text-sm font-bold flex items-center gap-1.5 active:scale-95 transition-all min-h-[44px]">
+            <button onClick={handleManualReload} className="px-4 py-2.5 bg-white text-black rounded-xl text-sm font-bold flex items-center gap-1.5 active:scale-95 transition-all min-h-[44px]">
               <RotateCcw className="w-4 h-4" /> Reload
             </button>
           </div>

@@ -51,9 +51,34 @@ export async function GET(req: NextRequest) {
       headers["Range"] = range;
     }
 
-    const response = await fetch(targetUrl, {
-      headers,
-    });
+    // Retry otomatis jika CDN upstream membalas 429/502/503/504 atau error jaringan transient
+    const fetchUpstream = async (): Promise<Response> => {
+      let lastRes: Response | null = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (req.signal.aborted) {
+          throw new Error("Client aborted");
+        }
+        try {
+          const res = await fetch(targetUrl, {
+            headers,
+            signal: req.signal,
+            cache: "no-store",
+          });
+          if (![429, 500, 502, 503, 504].includes(res.status) || attempt === 3) {
+            return res;
+          }
+          lastRes = res;
+          // Tutup body sebelum retry agar koneksi tidak menumpuk
+          await res.body?.cancel().catch(() => {});
+        } catch (err) {
+          if (req.signal.aborted || attempt === 3) throw err;
+        }
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+      }
+      return lastRes!;
+    };
+
+    const response = await fetchUpstream();
 
     const contentType = response.headers.get("content-type") || "";
     const isM3u8 =

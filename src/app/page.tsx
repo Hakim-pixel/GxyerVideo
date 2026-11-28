@@ -141,6 +141,25 @@ export default function Home() {
     handleSubmit(undefined, item.url);
   };
 
+  const handleRefreshSource = async (): Promise<string | null> => {
+    if (!currentPlayingUrl) return null;
+    try {
+      const res = await fetch("/api/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: currentPlayingUrl }),
+      });
+      const data: ExtractedVideo = await res.json();
+      if (res.ok && data.success && data.videoUrl) {
+        setVideoData(data);
+        return data.videoUrl;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  };
+
   const handleCopyLink = () => {
     const url = videoData?.videoUrl || videoData?.iframeUrl || currentPlayingUrl || inputUrl;
     if (url) {
@@ -201,7 +220,12 @@ export default function Home() {
                   title={videoData.title}
                   poster={videoData.thumbnail}
                   formats={videoData.formats}
-                  onFallbackToSandbox={() => setPlayerMode("sandbox")}
+                  onRefreshSource={currentPlayingUrl ? handleRefreshSource : undefined}
+                  onFallbackToSandbox={
+                    /filecoster\.com|filecoaster\.com|vidoy\.(com|net|asia)/i.test(currentPlayingUrl)
+                      ? undefined
+                      : () => setPlayerMode("sandbox")
+                  }
                 />
               ) : (
                 <SandboxedPlayer
