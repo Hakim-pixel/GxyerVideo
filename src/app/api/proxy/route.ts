@@ -33,10 +33,19 @@ export async function GET(req: NextRequest) {
     const headers: Record<string, string> = {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      "Accept": "video/webm,video/mp4,video/*;q=0.9,application/octet-stream;q=0.8,*/*;q=0.5",
+      "Accept-Language": "id,en-US;q=0.9,en;q=0.8",
+      "Accept-Encoding": "identity",
+      "Sec-Fetch-Dest": "video",
+      "Sec-Fetch-Mode": "no-cors",
+      "Sec-Fetch-Site": "cross-site",
     };
 
     if (referer) {
       headers["Referer"] = referer;
+      try {
+        headers["Origin"] = new URL(referer).origin;
+      } catch { /* ignore bad referer */ }
     }
     if (range) {
       headers["Range"] = range;
